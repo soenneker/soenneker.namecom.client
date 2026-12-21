@@ -1,9 +1,8 @@
 ﻿using System;
 using Microsoft.Extensions.Configuration;
 using Soenneker.Dtos.HttpClientOptions;
-using Soenneker.Extensions.Arrays.Bytes;
+using System.Text;
 using Soenneker.Extensions.Configuration;
-using Soenneker.Extensions.String;
 using Soenneker.Extensions.ValueTask;
 using Soenneker.NameCom.Client.Abstract;
 using Soenneker.Utils.HttpClientCache.Abstract;
@@ -22,7 +21,13 @@ public sealed class NameComClientUtil : INameComClientUtil
 
     private static readonly Uri _prodBaseUrl = new("https://api.name.com/v4/", UriKind.Absolute);
     private static readonly Uri _testBaseUrl = new("https://api.dev.name.com/v4/", UriKind.Absolute);
-    private readonly string _clientId = $"{nameof(NameComClientUtil)}:{Guid.NewGuid():N}";
+    private static readonly string _prefix = nameof(NameComClientUtil) + ":" + System.Security.Cryptography.RandomNumberGenerator.GetHexString(16, lowercase: true);
+    private static long _nextId;
+    private readonly string _clientId = string.Create(_prefix.Length + 16, Interlocked.Increment(ref _nextId), static (buffer, id) =>
+    {
+        _prefix.AsSpan().CopyTo(buffer);
+        id.TryFormat(buffer[_prefix.Length..], out _, "x16");
+    });
     private readonly string _testClientId;
 
     public NameComClientUtil(IHttpClientCache httpClientCache, IConfiguration configuration)
@@ -35,35 +40,38 @@ public sealed class NameComClientUtil : INameComClientUtil
 
     public ValueTask<HttpClient> Get(bool test = false, CancellationToken cancellationToken = default)
     {
-        // No closure: state passed explicitly + static lambda
-        return test
-            ? _httpClientCache.Get(_testClientId, (username: _username, token: _token, baseUrl: _testBaseUrl), static state =>
+        return _httpClientCache.Get(test ? _testClientId : _clientId, (provider: this, test), static state => new HttpClientOptions
+        {
+            BaseAddress = state.test ? _testBaseUrl : _prodBaseUrl,
+            DefaultRequestHeaders = new System.Collections.Generic.Dictionary<string, string>
             {
-                string username = state.username + "-test";
-                string authHeader = $"{username}:{state.token}".ToBytes().ToBase64String();
+                { "Authorization", state.provider.CreateAuthorization(state.test) }
+            }
+        }, cancellationToken);
+    }
 
-                return new HttpClientOptions
-                {
-                    BaseAddress = state.baseUrl,
-                    DefaultRequestHeaders = new System.Collections.Generic.Dictionary<string, string>
-                    {
-                        { "Authorization", $"Basic {authHeader}" }
-                    }
-                };
-            }, cancellationToken)
-            : _httpClientCache.Get(_clientId, (username: _username, token: _token, baseUrl: _prodBaseUrl), static state =>
+    private string CreateAuthorization(bool test)
+    {
+        const string prefix = "Basic ";
+        int count = checked(Encoding.UTF8.GetByteCount(_username) + (test ? 6 : 1) + Encoding.UTF8.GetByteCount(_token));
+        int length = checked(prefix.Length + (count + 2) / 3 * 4);
+        return string.Create(length, (_username, _token, test, count), static (destination, state) =>
+        {
+            prefix.AsSpan().CopyTo(destination);
+            Span<byte> bytes = state.count <= 256 ? stackalloc byte[state.count] : new byte[state.count];
+            try
             {
-                string authHeader = $"{state.username}:{state.token}".ToBytes().ToBase64String();
-
-                return new HttpClientOptions
-                {
-                    BaseAddress = state.baseUrl,
-                    DefaultRequestHeaders = new System.Collections.Generic.Dictionary<string, string>
-                    {
-                        { "Authorization", $"Basic {authHeader}" }
-                    }
-                };
-            }, cancellationToken);
+                int offset = Encoding.UTF8.GetBytes(state._username, bytes);
+                ReadOnlySpan<byte> separator = state.test ? "-test:"u8 : ":"u8;
+                separator.CopyTo(bytes[offset..]);
+                Encoding.UTF8.GetBytes(state._token, bytes[(offset + separator.Length)..]);
+                Convert.TryToBase64Chars(bytes, destination[prefix.Length..], out _);
+            }
+            finally
+            {
+                System.Security.Cryptography.CryptographicOperations.ZeroMemory(bytes);
+            }
+        });
     }
 
     public void Dispose()
