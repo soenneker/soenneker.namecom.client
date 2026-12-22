@@ -21,13 +21,7 @@ public sealed class NameComClientUtil : INameComClientUtil
 
     private static readonly Uri _prodBaseUrl = new("https://api.name.com/v4/", UriKind.Absolute);
     private static readonly Uri _testBaseUrl = new("https://api.dev.name.com/v4/", UriKind.Absolute);
-    private static readonly string _prefix = nameof(NameComClientUtil) + ":" + System.Security.Cryptography.RandomNumberGenerator.GetHexString(16, lowercase: true);
-    private static long _nextId;
-    private readonly string _clientId = string.Create(_prefix.Length + 16, Interlocked.Increment(ref _nextId), static (buffer, id) =>
-    {
-        _prefix.AsSpan().CopyTo(buffer);
-        id.TryFormat(buffer[_prefix.Length..], out _, "x16");
-    });
+    private readonly string _clientId = $"{nameof(NameComClientUtil)}:{Guid.NewGuid():N}";
     private readonly string _testClientId;
 
     public NameComClientUtil(IHttpClientCache httpClientCache, IConfiguration configuration)
